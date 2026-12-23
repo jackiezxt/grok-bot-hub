@@ -6,6 +6,12 @@ import HubCore
 struct GrokBotBridge {
     let client: DevToolsClient
 
+    /// preload 给每种辅助窗口留了标记；旧版没有这些标记，按主窗口处理。
+    static let isMainWindowJS = """
+    !(window.sandCallBar?.isCallBar || window.sandSpotlight?.isSpotlight
+      || window.sandFloatingPrompt?.isFloatingPrompt || window.sandPopout?.agentId)
+    """
+
     private func run(_ expression: String, timeout: TimeInterval = 10) async throws -> Any? {
         let target = try await client.mainWindow()
         return try await client.evaluate(expression, in: target, timeout: timeout)
@@ -27,14 +33,20 @@ struct GrokBotBridge {
         _ = try await callMain("focusWindow", timeout: 5)
     }
 
-    /// 只点击当前 Bot 详情面板里的电脑页签，不触发系统协议或新进程。
+    /// 只点击当前 Bot 详情面板里的电脑入口，不触发系统协议或新进程。
+    /// 旧版是「电脑」页签；1.15 改成一行按钮，点开后直接是全屏画面。详情面板收起时先展开，返回 false 等下次再点。
     private static let openComputerPaneJS = """
     (() => {
       const tabs = [...document.querySelectorAll('.sand-info-pane [role="tablist"] [role="tab"]')];
       const target = tabs.find(tab => (tab.getAttribute('aria-controls') || '').endsWith('-overview-panel-computer'))
         || tabs.find(tab => [tab.getAttribute('aria-label'), tab.innerText, tab.title]
-          .some(text => /^(电脑|電腦|Computer)$/i.test((text || '').trim())));
-      if (!target || target.disabled || target.getAttribute('aria-disabled') === 'true') return false;
+          .some(text => /^(电脑|電腦|Computer)$/i.test((text || '').trim())))
+        || document.querySelector('.sand-info-pane button[data-details-pane="bot-computer"]');
+      if (!target) {
+        document.querySelector('.sand-chat-header__computer[aria-expanded="false"]')?.click();
+        return false;
+      }
+      if (target.disabled || target.getAttribute('aria-disabled') === 'true') return false;
       target.click();
       return true;
     })()
@@ -42,6 +54,17 @@ struct GrokBotBridge {
 
     func openComputerPane() async throws -> Bool {
         try await run(Self.openComputerPaneJS) as? Bool ?? false
+    }
+
+    /// 退出全屏后 Grok Bot 只是把电脑画面藏起来，连接和状态文字都还在。
+    func isComputerVisible() async throws -> Bool {
+        let js = """
+        (() => {
+          const view = document.querySelector('.sand-computer-preview, .sand-computer-fullscreen');
+          return !!view && getComputedStyle(view).visibility !== 'hidden';
+        })()
+        """
+        return try await run(js) as? Bool ?? false
     }
 
     func isReady() async throws -> Bool {
@@ -95,13 +118,15 @@ struct GrokBotBridge {
     const preview = document.querySelector('.sand-computer-preview');
     const fullscreen = preview ? null : document.querySelector('.sand-computer-fullscreen');
     const scope = preview || fullscreen;
-    const text = scope ? (scope.innerText || '') : '';
-    const labelOf = el => [el.getAttribute('aria-label'), el.innerText, el.title].filter(Boolean).join(' ');
+    // 画面被藏起来时 innerText 为空，改读 textContent。
+    const textOf = el => el.innerText || el.textContent || '';
+    const text = scope ? textOf(scope) : '';
+    const labelOf = el => [el.getAttribute('aria-label'), textOf(el), el.title].filter(Boolean).join(' ');
     const buttons = scope ? [...scope.querySelectorAll('button, [role=button]')] : [];
     const openBtn = fullscreen ? null : document.querySelector('.sand-computer-preview__open');
     const wakeBtn = openBtn ? (T.wake.test(labelOf(openBtn)) ? openBtn : null)
       : buttons.find(b => T.wake.test(labelOf(b))) || null;
-    const retryBtn = buttons.find(b => T.retry.test((b.innerText || b.getAttribute('aria-label') || '').trim())) || null;
+    const retryBtn = buttons.find(b => T.retry.test((textOf(b) || b.getAttribute('aria-label') || '').trim())) || null;
     const isDisabled = b => !!b && (b.disabled || b.getAttribute('aria-disabled') === 'true');
     const state = (() => {
       if (!scope && !openBtn) return T.paused.test(document.body ? document.body.innerText : '') ? 'paused' : 'notShown';

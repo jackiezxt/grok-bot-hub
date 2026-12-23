@@ -32,12 +32,13 @@ public struct DevToolsTarget: Equatable {
         self.webSocketDebuggerURL = ws
     }
 
-    /// Grok Bot 主窗口加载的是 app.asar 里的 `dist/renderer/index.html`。
-    public var isGrokBotMainWindow: Bool {
+    /// 主窗口加载的是 app.asar 里的 `dist/renderer/index.html`。
+    /// 新版的通话条、快捷输入框等辅助窗口也加载同一个文件，所以这里只能筛出候选。
+    public var isGrokBotWindow: Bool {
         type == "page" && url.contains("/dist/renderer/index.html")
     }
 
-    public static func mainWindow(in targets: [DevToolsTarget]) -> DevToolsTarget? {
-        targets.first(where: \.isGrokBotMainWindow)
+    public static func mainWindowCandidates(in targets: [DevToolsTarget]) -> [DevToolsTarget] {
+        targets.filter(\.isGrokBotWindow)
     }
 }

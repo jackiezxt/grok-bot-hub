@@ -16,6 +16,7 @@ context.setObject(report, forKeyedSubscript: "report" as NSString)
 context.setObject(source, forKeyedSubscript: "bridgeSource" as NSString)
 context.evaluateScript(#"""
 const stateJS = bridgeSource.split('private static let computerStateJS = """')[1].split('"""')[0];
+const mainWindowJS = bridgeSource.split('static let isMainWindowJS = """')[1].split('"""')[0];
 const paneNavigationJS = bridgeSource.split('private static let openComputerPaneJS = """')[1].split('"""')[0];
 const clickJS = bridgeSource.split('private func clickIf(')[1].split('"""')[1];
 const actionTarget = name => bridgeSource.split(`func ${name}(`)[1].match(/clickIf\("(.*?)"\)/s)[1];
@@ -30,15 +31,17 @@ function test(name, body) {
 
 function button(text, disabled = false) {
   return {
-    innerText: text, disabled, title: '', clicks: 0,
+    innerText: text, textContent: text, disabled, title: '', clicks: 0,
     getAttribute() { return null; },
     click() { this.clicks++; },
   };
 }
 
-function fixture({ pane = 'preview', text = '', open = button('打开电脑'), buttons = [], bar = true, body = '' } = {}) {
+function fixture({ pane = 'preview', text = '', open = button('打开电脑'), buttons = [], bar = true, body = '', hidden = false } = {}) {
+  // 与浏览器一致：visibility: hidden 的元素 innerText 为空，textContent 仍在。
   const scope = {
-    innerText: text,
+    innerText: hidden ? '' : text,
+    textContent: text,
     querySelectorAll() { return buttons; },
     querySelector(selector) { return selector === '.sand-computer-control-bar' && bar ? {} : null; },
   };
@@ -119,10 +122,38 @@ test('fullscreen recovery only exits the computer fullscreen', () => {
   equal(exit.clicks, 1);
 });
 
-function navigateComputer(tabs, unrelated = []) {
+test('reads the kept-alive computer view while Grok Bot hides it', () => {
+  const hidden = options => fixture({ pane: 'fullscreen', hidden: true, ...options });
+  equal(hidden({ text: '仅观看取得控制权' }).state(), 'awake');
+  equal(hidden({ text: '电脑正在休眠' }).state(), 'asleep');
+  equal(hidden({ text: '无法连接' }).state(), 'unreachable');
+  equal(hidden({ text: '屏幕已暂停' }).state(), 'away');
+  equal(hidden({ text: '正在唤醒' }).state(), 'waking');
+});
+
+test('only the main window is used for automation', () => {
+  const isMain = window => new Function('window', `return (${mainWindowJS});`)(window);
+  const flags = overrides => ({
+    sandCallBar: { isCallBar: false }, sandSpotlight: { isSpotlight: false },
+    sandFloatingPrompt: { isFloatingPrompt: false }, sandPopout: { agentId: null }, ...overrides,
+  });
+  equal(isMain(flags()), true);
+  equal(isMain({}), true, '旧版没有这些标记');
+  equal(isMain(flags({ sandCallBar: { isCallBar: true } })), false);
+  equal(isMain(flags({ sandSpotlight: { isSpotlight: true } })), false);
+  equal(isMain(flags({ sandFloatingPrompt: { isFloatingPrompt: true } })), false);
+  equal(isMain(flags({ sandPopout: { agentId: 'a1' } })), false);
+});
+
+function navigateComputer(tabs, unrelated = [], { row = null, details = null } = {}) {
   const document = {
     querySelectorAll(selector) {
       return selector.startsWith('.sand-info-pane ') ? tabs : [...tabs, ...unrelated];
+    },
+    querySelector(selector) {
+      if (selector === '.sand-info-pane button[data-details-pane="bot-computer"]') return row;
+      if (selector === '.sand-chat-header__computer[aria-expanded="false"]') return details;
+      return null;
     },
   };
   return new Function('document', `return (${paneNavigationJS});`)(document);
@@ -160,6 +191,27 @@ test('computer navigation does not click unavailable or disabled tabs', () => {
     equal(navigateComputer([computer]), false);
     equal(computer.clicks, 0);
   }
+});
+
+test('computer navigation uses the details row when there is no computer tab', () => {
+  const overview = tab('', '_r_dd_-overview-panel-overview');
+  const row = button('电脑');
+  equal(navigateComputer([overview], [], { row }), true);
+  equal(row.clicks, 1);
+  equal(overview.clicks, 0);
+  const disabled = button('电脑', true);
+  equal(navigateComputer([overview], [], { row: disabled }), false);
+  equal(disabled.clicks, 0);
+});
+
+test('computer navigation expands collapsed details and asks to be retried', () => {
+  const details = button('查看对话详情');
+  equal(navigateComputer([], [], { details }), false);
+  equal(details.clicks, 1);
+  const row = button('电脑');
+  const expanded = button('查看对话详情');
+  equal(navigateComputer([], [], { row, details: expanded }), true);
+  equal(expanded.clicks, 0);
 });
 
 """#)

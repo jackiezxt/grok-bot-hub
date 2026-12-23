@@ -65,15 +65,18 @@ import Testing
         #expect(DevToolsActivePort(contents: "70000\n") == nil)
     }
 
-    @Test func picksGrokBotMainWindow() {
+    @Test func listsEveryGrokBotWindowAsCandidate() {
         let list: [[String: Any]] = [
             ["id": "1", "type": "service_worker", "url": "https://x", "webSocketDebuggerUrl": "ws://127.0.0.1:1/devtools/page/1"],
             ["id": "2", "type": "page", "title": "Grok Bot",
              "url": "file:///Applications/Grok%20Bot.app/Contents/Resources/app.asar/dist/renderer/index.html",
              "webSocketDebuggerUrl": "ws://127.0.0.1:1/devtools/page/2"],
+            ["id": "3", "type": "page", "title": "Grok Bot",
+             "url": "file:///Applications/Grok%20Bot.app/Contents/Resources/app.asar/dist/renderer/index.html",
+             "webSocketDebuggerUrl": "ws://127.0.0.1:1/devtools/page/3"],
         ]
         let targets = list.compactMap(DevToolsTarget.init(json:))
-        #expect(DevToolsTarget.mainWindow(in: targets)?.id == "2")
+        #expect(DevToolsTarget.mainWindowCandidates(in: targets).map(\.id) == ["2", "3"])
     }
 }
 

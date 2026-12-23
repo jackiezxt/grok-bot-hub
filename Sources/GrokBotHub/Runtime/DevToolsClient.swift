@@ -72,9 +72,20 @@ struct DevToolsClient {
         return list.compactMap(DevToolsTarget.init(json:))
     }
 
+    /// 逐个询问候选窗口，跳过通话条、快捷输入框等辅助窗口；它们的排列顺序不固定。
     func mainWindow() async throws -> DevToolsTarget {
-        guard let target = DevToolsTarget.mainWindow(in: try await targets()) else { throw DevToolsError.noMainWindow }
-        return target
+        var probeError: Error?
+        for target in DevToolsTarget.mainWindowCandidates(in: try await targets()) {
+            do {
+                if try await evaluate(GrokBotBridge.isMainWindowJS, in: target, timeout: 8) as? Bool == true { return target }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                probeError = error
+            }
+        }
+        // 有窗口没回应时不能当成「主窗口已关闭」，否则卡死的主窗口不会被重启。
+        throw probeError ?? DevToolsError.noMainWindow
     }
 
     /// 在页面里执行表达式并按值返回结果（会等待 Promise）。

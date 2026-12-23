@@ -82,6 +82,7 @@ final class BotController: Identifiable {
     @ObservationIgnored private var wakeAutomatic = false
     @ObservationIgnored private var wakePID: pid_t?
     @ObservationIgnored private var wakeNeededRecovery = false
+    @ObservationIgnored private var computerOpenedByHub = false
 
     private weak var hub: HubController?
     private var client: DevToolsClient?
@@ -105,6 +106,7 @@ final class BotController: Identifiable {
     private static let launchTimeout: TimeInterval = 45
     private static let terminateTimeout: TimeInterval = 15
     private static let loginTimeout: TimeInterval = 20 * 60
+    private static let computerPaneTimeout: TimeInterval = 10
     private static let maxEvents = 200
 
     init(profile: BotProfile, hub: HubController) {
@@ -756,13 +758,28 @@ final class BotController: Identifiable {
         let state = try await bridge.computerState()
         guard isCurrent() else { throw CancellationError() }
         recordComputerState(state, at: Date())
-        if state == .notShown {
-            let opened = try await bridge.openComputerPane()
-            guard isCurrent() else { throw CancellationError() }
-            guard opened else { throw ComputerError.notShown }
+        var needsOpening = state == .notShown
+        if !needsOpening, !state.isAvailable { needsOpening = try await !bridge.isComputerVisible() }
+        guard isCurrent() else { throw CancellationError() }
+        if needsOpening {
+            try await openComputerPane(bridge, isCurrent: isCurrent)
+            computerOpenedByHub = true
         }
         try await bridge.focusWindow()
         guard isCurrent() else { throw CancellationError() }
+    }
+
+    /// 刚启动时详情面板可能还没渲染，收起的面板也要先展开，所以给一小段时间重试。
+    private func openComputerPane(_ bridge: GrokBotBridge, isCurrent: @MainActor () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(Self.computerPaneTimeout)
+        while true {
+            let opened = try await bridge.openComputerPane()
+            guard isCurrent() else { throw CancellationError() }
+            if opened { return }
+            guard Date() < deadline else { throw ComputerError.notShown }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            guard isCurrent() else { throw CancellationError() }
+        }
     }
 
     func restoreWindow() {
@@ -803,6 +820,7 @@ final class BotController: Identifiable {
         wakeAutomatic = automatic
         wakePID = pid
         wakeNeededRecovery = computerState?.isAvailable != true
+        computerOpenedByHub = false
         wakeActive = true
         computerRetryAt = nil
         log(automatic ? "自动检查并恢复电脑" : "手动唤醒电脑")
@@ -877,6 +895,8 @@ final class BotController: Identifiable {
                     computerIssue = nil
                     if wakeAutomatic, wakeNeededRecovery { autoComputerRecoveries += 1 }
                     log(state == .onDevice ? "电脑在此设备上运行" : "已确认电脑运行中")
+                    // 自动检查时由管家打开的全屏画面要收起来，不挡住聊天；连接会在后台保留。
+                    if wakeAutomatic, computerOpenedByHub { _ = try? await bridge.exitComputerFullscreen() }
                     return
                 case .paused:
                     throw ComputerError.paused
